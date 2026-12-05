@@ -111,10 +111,10 @@ function setSom(v){ls("ipe_som",v?"1":"0");if(v)tocaSom();render()}
 function somBar(){const on=ls("ipe_som")!=="0";return`<div class="card" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:10px 16px"><label class="chk2" style="margin:0;color:var(--tx);font-weight:600"><input type="checkbox" ${on?"checked":""} onchange="setSom(this.checked)"> 🔔 Alerta sonoro quando chegar nova solicitação</label><button type="button" class="btn alt" style="padding:4px 12px;font-size:12px" onclick="tocaSom()">▶ Testar som</button><span class="note" style="margin:0">Monitorando: ${lastChk?"última verificação às "+lastChk.toLocaleTimeString("pt-BR"):"aguardando a 1ª verificação"} · som ${somOk?"liberado":"aguardando um clique na página"}</span>${on&&somBloq?'<span class="note" style="color:var(--red)">🔇 O navegador bloqueou o som — clique em qualquer lugar da página ou em “Testar som”.</span>':""}</div>`}
 function toast(t){let e=document.getElementById("toast");if(!e){e=document.createElement("div");e.id="toast";e.style.cssText="position:fixed;top:14px;right:14px;z-index:400;background:#14532d;color:#fff;padding:12px 16px;border-radius:12px;box-shadow:0 6px 20px rgba(0,0,0,.3);font-weight:600;max-width:340px;cursor:pointer;font-size:14px";e.onclick=()=>{e.style.display="none";go("pcm")};document.body.appendChild(e)}e.innerHTML=t;e.style.display="block";clearTimeout(e._t);e._t=setTimeout(()=>{e.style.display="none"},9000)}
 let lastChk=null;
-function alertaProprio(r){if(!known||known.has(r.id))return;known.add(r.id);if(r.st=="Pendente"&&ls("ipe_pcm")==="1"&&ls("ipe_som")!=="0"){tocaSom();toast("🔔 Nova solicitação registrada para o PCM<br><span style=\"font-weight:400\">Frota "+esc(r.fr)+"</span>")}}
+function alertaProprio(r){if(!known||known.has(r.id))return;known.add(r.id);if(r.st=="Pendente"&&isPcm()&&ls("ipe_som")!=="0"){tocaSom();toast("🔔 Nova solicitação registrada para o PCM<br><span style=\"font-weight:400\">Frota "+esc(r.fr)+"</span>")}}
 function detectNew(){lastChk=new Date();if(known===null){known=new Set(reqs.map(r=>r.id));return}
  const nv=reqs.filter(r=>!known.has(r.id)&&r.st=="Pendente");reqs.forEach(r=>known.add(r.id));
- if(nv.length&&user&&ls("ipe_som")!=="0"){tocaSom();piscaTitulo(nv.length);toast("🔔 "+(nv.length>1?nv.length+" novas solicitações":"Nova solicitação")+" para o PCM<br><span style=\"font-weight:400\">Frota "+esc(nv.slice(0,4).map(r=>r.fr).join(", "))+(nv.length>4?"…":"")+" · "+esc(nv[0].ge||"")+"</span>")}}
+ if(nv.length&&user&&isPcm()&&ls("ipe_som")!=="0"){tocaSom();piscaTitulo(nv.length);toast("🔔 "+(nv.length>1?nv.length+" novas solicitações":"Nova solicitação")+" para o PCM<br><span style=\"font-weight:400\">Frota "+esc(nv.slice(0,4).map(r=>r.fr).join(", "))+(nv.length>4?"…":"")+" · "+esc(nv[0].ge||"")+"</span>")}}
 // ---------- armazenamento (compartilhado via db; local se indisponível)
 const SB="https://mrcxnfzpddkjpbmsmway.supabase.co",KEY="sb_publishable_H_O7-yGLzk-wtc6M6Tt8xQ_6EutwDue";
 const on=()=>!KEY.startsWith("COLE");
@@ -126,17 +126,28 @@ function cfgFromCache(){try{const c=JSON.parse(localStorage.getItem("ipe_cfgc")|
 function cfgToCache(){try{localStorage.setItem("ipe_cfgc",JSON.stringify({t:lastCfg,frota,sol,fornec}))}catch(e){}}
 async function loadCfg(){const c=(await api("cfg?chave=in.(frota,solicitantes,fornecedores)&select=chave,dados"))||[];const g=k=>{const z=c.find(x=>x.chave==k);return(z&&z.dados.rows)||[]};frota=g("frota");sol=g("solicitantes");fornec=g("fornecedores");if(!sol.length)sol=BASE_SOL;lastCfg=Date.now();cfgToCache()}
 function mergeReqs(a){const m=new Map(reqs.map(r=>[r.id,r]));a.forEach(x=>{if(!x||!x.dados)return;m.set(x.dados.id,x.dados);meta.set(x.dados.id,x.atualizado)});reqs=[...m.values()]}
-async function syncReqs(){const l=(await api("req?select=id,atualizado"))||[];const ids=new Set(l.map(x=>x.id));reqs=reqs.filter(r=>ids.has(r.id));[...meta.keys()].forEach(k=>{if(!ids.has(k))meta.delete(k)});
- const falt=l.filter(x=>meta.get(x.id)!==x.atualizado).map(x=>x.id);
- for(let i=0;i<falt.length;i+=40){const a=(await api("req?select=dados,atualizado&id=in.("+falt.slice(i,i+40).map(encodeURIComponent).join(",")+")"))||[];mergeReqs(a)}}
-async function load(){try{const now=Date.now();if(!lastCfg)cfgFromCache();
- if(!lastFull){const a=(await api("req?select=dados,atualizado"))||[];reqs=a.map(x=>x.dados);meta=new Map(a.map(x=>[x.dados.id,x.atualizado]));lastFull=lastSync=now}
- else{const a=(await api("req?select=dados,atualizado&atualizado=gt."+encodeURIComponent(new Date(now-15*60000).toISOString())))||[];mergeReqs(a);if(now-lastSync>300000){await syncReqs();lastSync=now}}
+async function trazer(l){const falt=l.filter(x=>meta.get(x.id)!==x.atualizado).map(x=>x.id);
+ for(let i=0;i<falt.length;i+=40){const a=(await api("req?select=dados,atualizado&id=in.("+falt.slice(i,i+40).map(encodeURIComponent).join(",")+")"))||[];mergeReqs(a)}
+ setCursor(l)}
+function setCursor(l){l.forEach(x=>{const t=Date.parse(x.atualizado);if(t&&(!cursor||t>Date.parse(cursor)))cursor=x.atualizado})}
+async function novos(){const t=cursor?Math.min(Date.parse(cursor),Date.now())-90000:Date.now()-900000;
+ await trazer((await api("req?select=id,atualizado&atualizado=gt."+encodeURIComponent(new Date(t).toISOString())))||[])}
+async function syncReqs(){const l=(await api("req?select=id,atualizado"))||[];const ids=new Set(l.map(x=>x.id));reqs=reqs.filter(r=>ids.has(r.id));[...meta.keys()].forEach(k=>{if(!ids.has(k))meta.delete(k)});await trazer(l)}
+let cursor=null,lastLoad=0,ult=null;// PCM = quem aparece em "Requisição aberta por" (menos as exceções abaixo); a lista inicial vale até haver histórico novo
+const PCM_FORA=["JULIANO BARBOSA DE OLIVEIRA"],PCM_BASE=["ANA LUISA BARBOSA GRAVA","DANIEL DA SILVA FAGGIONATTO","DANIEL CAVALCANTE DE PINTOR","GABRIEL GUISSONI PEDRAO"];
+let _pk=null,_ps=null;const nn=t=>String(t||"").trim().toUpperCase();
+function pcmNomes(){if(_pk===reqs&&_ps)return _ps;const x=new Set(PCM_BASE.map(nn));reqs.forEach(r=>{const n=nn(abPor(r));if(n)x.add(n)});PCM_FORA.forEach(n=>x.delete(nn(n)));_pk=reqs;_ps=x;return x}
+const isPcm=()=>!!user&&pcmNomes().has(nn(user.n));
+function atuBar(){return`<div style="display:flex;justify-content:flex-end;align-items:center;gap:10px;margin:0 0 8px"><span class="note" style="margin:0">${ult?"Atualizado às "+ult.toLocaleTimeString("pt-BR")+(isPcm()?" · automático a cada 30 s":" · clique em Atualizar para ver novidades"):""}</span><button type="button" class="btn alt" style="padding:4px 12px;font-size:12px" onclick="load(true)">🔄 Atualizar</button></div>`}
+async function load(manual){try{const now=Date.now();if(!lastCfg)cfgFromCache();
+ if(!lastFull){const a=(await api("req?select=dados,atualizado"))||[];reqs=a.map(x=>x.dados);meta=new Map(a.map(x=>[x.dados.id,x.atualizado]));lastFull=lastSync=now;setCursor(a)}
+ else if(manual===true||now-lastSync>1800000){await syncReqs();lastSync=now}
+ else await novos();
  detectNew();
  if(!lastCfg||now-lastCfg>CFG_TTL)await loadCfg();
- err="";}catch(e){err="Erro de conexão com o banco: "+e.message}rs()}
+ lastLoad=now;ult=new Date();err=""}catch(e){err="Erro de conexão com o banco: "+e.message}rs()}
 async function init(){db=on();
- if(db){await load();setInterval(load,15000)}
+ if(db){await load();setInterval(()=>{if(isPcm())load()},30000);document.addEventListener("visibilitychange",()=>{if(!document.hidden&&user&&Date.now()-lastLoad>(isPcm()?60000:120000))load()})}
  else{const sn=document.getElementById("snap");let d={};try{if(sn)d=JSON.parse(sn.textContent)||{}}catch(e){}
   snapAt=d.em||"";
   const pick=(k,sv)=>{try{const lv=ls("ipe_"+k);if(lv&&lv!=="[]"&&lv!=="null"){let lt=ls("ipe_"+k+"_ts");if(!lt){lt=new Date().toISOString();try{localStorage.setItem("ipe_"+k+"_ts",lt)}catch(e){}}if(!d.em||lt>d.em)return JSON.parse(lv)}}catch(e){}return sv||[]};
@@ -193,7 +204,7 @@ const C={ap:["Requisição aberta por",r=>esc(abPor(r)||"—")],pr:["Protocolo",
 function render(){document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("on",b.dataset.v==view));
  const m=$("#m");let h="";document.getElementById("lg").style.display=user?"none":"grid";if(!user){m.innerHTML="";setTimeout(()=>{const e=document.getElementById("lm");if(e&&document.activeElement!==e)e.focus()},50);return}
  if(!db)h='<p class="note">'+(snapAt?'📄 Cópia salva em '+fdt(snapAt)+' (dados fixos neste arquivo).':'⚠️ Banco não configurado: os dados ficam só neste navegador.')+'</p>';if(err)h+='<p class="note" style="color:var(--red)">'+esc(err)+'</p>';
- h=ubar()+h;if(view=="home")h+=vHome();else if(view=="new")h+=vNew();else if(view=="pcm")h+=vPcm();else if(view=="ind")h+=vInd();else if(view=="man")h+=vMan();else h+=vFr();
+ h=ubar()+h;if(db&&(view=="home"||view=="pcm"||view=="ind"))h+=atuBar();if(view=="home")h+=vHome();else if(view=="new")h+=vNew();else if(view=="pcm")h+=vPcm();else if(view=="ind")h+=vInd();else if(view=="man")h+=vMan();else h+=vFr();
  const a=document.activeElement,id=a&&a.id,v=a&&a.value;m.innerHTML=h;if(view=="new"&&id){const e=document.getElementById(id);if(e){if(v!==undefined)e.value=v;e.focus()}}}
 const ADMIN="3103284",canDel=r=>!!user&&(String(user.m)==ADMIN||String(r.mat||"")==String(user.m));
 C.dl=["Excluir",r=>canDel(r)?`<button type="button" class="btn alt" style="padding:4px 9px;font-size:13px" title="Excluir esta solicitação" onclick="event.stopPropagation();delOne('${r.id}')">🗑️</button>`:"","c-dl"];
@@ -485,7 +496,7 @@ function login(e){e.preventDefault();const v=lm.value.replace(/\D/g,""),x=sol.fi
  er.textContent="";user=x;ls("ipe_user",String(x.m).trim());ls("ipe_mat",x.m);ls("ipe_gestor",x.n);lm.value="";view="home";msg="";render();scrollTo(0,0)}
 function logout(){user=null;lote=[];ls("ipe_user","");view="home";msg="";render()}
 const ubar=()=>`<div class="ub">👤 <b>${esc(user.n)}</b> · matrícula ${esc(user.m)} <button class="btn alt" onclick="logout()">Sair</button></div>`;
-function go(v){view=v;if(v=="pcm")ls("ipe_pcm","1");if(v!="new")msg="";render();scrollTo(0,0)}
+function go(v){view=v;if(v!="new")msg="";render();scrollTo(0,0)}
 document.querySelector("nav").onclick=e=>{const b=e.target.closest("button[data-v]");if(b)go(b.dataset.v)};
 if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",init);else init();
 </script>
