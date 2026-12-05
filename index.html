@@ -120,9 +120,23 @@ const SB="https://mrcxnfzpddkjpbmsmway.supabase.co",KEY="sb_publishable_H_O7-yGL
 const on=()=>!KEY.startsWith("COLE");
 const api=(p,o={})=>fetch(SB+"/rest/v1/"+p,{...o,headers:{apikey:KEY,Authorization:"Bearer "+KEY,"Content-Type":"application/json",Prefer:"resolution=merge-duplicates,return=minimal",...(o.headers||{})}}).then(async r=>{if(!r.ok)throw new Error((await r.text())||r.status);return r.status==204||r.headers.get("content-length")=="0"?null:r.json().catch(()=>null)});
 const rs=()=>{if(view=='new'||view=='fr')return;render()};
-async function load(){try{const a=await api("req?select=dados"),c=(await api("cfg?chave=in.(frota,solicitantes,fornecedores)&select=chave,dados"))||[];reqs=(a||[]).map(x=>x.dados);detectNew();const g=k=>{const z=c.find(x=>x.chave==k);return(z&&z.dados.rows)||[]};frota=g("frota");sol=g("solicitantes");fornec=g("fornecedores");if(!sol.length)sol=BASE_SOL;err="";}catch(e){err="Erro de conexão com o banco: "+e.message}rs()}
+// ---- leitura econômica (reduz o tráfego do Supabase): bases só 1x por hora; solicitações só o que mudou
+let meta=new Map(),lastFull=0,lastSync=0,lastCfg=0;const CFG_TTL=3600000;
+function cfgFromCache(){try{const c=JSON.parse(localStorage.getItem("ipe_cfgc")||"null");if(c&&Date.now()-c.t<CFG_TTL&&c.frota&&c.frota.length){frota=c.frota;sol=(c.sol&&c.sol.length)?c.sol:BASE_SOL;fornec=c.fornec||[];lastCfg=c.t}}catch(e){}}
+function cfgToCache(){try{localStorage.setItem("ipe_cfgc",JSON.stringify({t:lastCfg,frota,sol,fornec}))}catch(e){}}
+async function loadCfg(){const c=(await api("cfg?chave=in.(frota,solicitantes,fornecedores)&select=chave,dados"))||[];const g=k=>{const z=c.find(x=>x.chave==k);return(z&&z.dados.rows)||[]};frota=g("frota");sol=g("solicitantes");fornec=g("fornecedores");if(!sol.length)sol=BASE_SOL;lastCfg=Date.now();cfgToCache()}
+function mergeReqs(a){const m=new Map(reqs.map(r=>[r.id,r]));a.forEach(x=>{if(!x||!x.dados)return;m.set(x.dados.id,x.dados);meta.set(x.dados.id,x.atualizado)});reqs=[...m.values()]}
+async function syncReqs(){const l=(await api("req?select=id,atualizado"))||[];const ids=new Set(l.map(x=>x.id));reqs=reqs.filter(r=>ids.has(r.id));[...meta.keys()].forEach(k=>{if(!ids.has(k))meta.delete(k)});
+ const falt=l.filter(x=>meta.get(x.id)!==x.atualizado).map(x=>x.id);
+ for(let i=0;i<falt.length;i+=40){const a=(await api("req?select=dados,atualizado&id=in.("+falt.slice(i,i+40).map(encodeURIComponent).join(",")+")"))||[];mergeReqs(a)}}
+async function load(){try{const now=Date.now();if(!lastCfg)cfgFromCache();
+ if(!lastFull){const a=(await api("req?select=dados,atualizado"))||[];reqs=a.map(x=>x.dados);meta=new Map(a.map(x=>[x.dados.id,x.atualizado]));lastFull=lastSync=now}
+ else{const a=(await api("req?select=dados,atualizado&atualizado=gt."+encodeURIComponent(new Date(now-15*60000).toISOString())))||[];mergeReqs(a);if(now-lastSync>300000){await syncReqs();lastSync=now}}
+ detectNew();
+ if(!lastCfg||now-lastCfg>CFG_TTL)await loadCfg();
+ err="";}catch(e){err="Erro de conexão com o banco: "+e.message}rs()}
 async function init(){db=on();
- if(db){await load();setInterval(load,10000)}
+ if(db){await load();setInterval(load,15000)}
  else{const sn=document.getElementById("snap");let d={};try{if(sn)d=JSON.parse(sn.textContent)||{}}catch(e){}
   snapAt=d.em||"";
   const pick=(k,sv)=>{try{const lv=ls("ipe_"+k);if(lv&&lv!=="[]"&&lv!=="null"){let lt=ls("ipe_"+k+"_ts");if(!lt){lt=new Date().toISOString();try{localStorage.setItem("ipe_"+k+"_ts",lt)}catch(e){}}if(!d.em||lt>d.em)return JSON.parse(lv)}}catch(e){}return sv||[]};
@@ -132,10 +146,10 @@ async function init(){db=on();
  {const u=ls("ipe_user");if(u){const x=sol.find(y=>String(y.m).trim()==u);if(x)user=x}}
  render();
 }
-async function saveReq(r){if(db){await api("req",{method:"POST",body:JSON.stringify({id:r.id,dados:r,atualizado:new Date().toISOString()})});reqs=reqs.filter(x=>x.id!=r.id).concat(r);alertaProprio(r);render()}else{reqs=reqs.filter(x=>x.id!=r.id).concat(r);ls("ipe_req",JSON.stringify(reqs));render()}}
-async function saveFrota(rows){if(db){await api("cfg",{method:"POST",body:JSON.stringify({chave:"frota",dados:{rows}})});frota=rows}else{frota=rows;ls("ipe_frota",JSON.stringify(rows))}render()}
-async function saveFornec(rows){if(db){await api("cfg",{method:"POST",body:JSON.stringify({chave:"fornecedores",dados:{rows}})});fornec=rows}else{fornec=rows;ls("ipe_fornec",JSON.stringify(rows))}render()}
-async function saveSol(rows){if(db){await api("cfg",{method:"POST",body:JSON.stringify({chave:"solicitantes",dados:{rows}})});sol=rows}else{sol=rows;ls("ipe_sol",JSON.stringify(rows))}render()}
+async function saveReq(r){if(db){await api("req",{method:"POST",body:JSON.stringify({id:r.id,dados:r,atualizado:new Date().toISOString()})});reqs=reqs.filter(x=>x.id!=r.id).concat(r);meta.delete(r.id);alertaProprio(r);render()}else{reqs=reqs.filter(x=>x.id!=r.id).concat(r);ls("ipe_req",JSON.stringify(reqs));render()}}
+async function saveFrota(rows){if(db){await api("cfg",{method:"POST",body:JSON.stringify({chave:"frota",dados:{rows}})});frota=rows;lastCfg=Date.now();cfgToCache()}else{frota=rows;ls("ipe_frota",JSON.stringify(rows))}render()}
+async function saveFornec(rows){if(db){await api("cfg",{method:"POST",body:JSON.stringify({chave:"fornecedores",dados:{rows}})});fornec=rows;lastCfg=Date.now();cfgToCache()}else{fornec=rows;ls("ipe_fornec",JSON.stringify(rows))}render()}
+async function saveSol(rows){if(db){await api("cfg",{method:"POST",body:JSON.stringify({chave:"solicitantes",dados:{rows}})});sol=rows;lastCfg=Date.now();cfgToCache()}else{sol=rows;ls("ipe_sol",JSON.stringify(rows))}render()}
 async function delRemote(id){if(db)await api("req?id=eq."+encodeURIComponent(id),{method:"DELETE"});reqs=reqs.filter(x=>x.id!=id);if(!db)ls("ipe_req",JSON.stringify(reqs))}
 const who=()=>user?user.n:"";
 function askWho(){let w=who();if(!w){w=prompt("Seu nome (aparecerá no histórico):")||"";if(w)ls("ipe_who",w)}return w||"Não informado"}
@@ -435,13 +449,13 @@ const emailed=r=>r.h.some(h=>/E-mail ao setor de serviços preparado/.test(h.t))
 function mailReq(id){const rs=grp(id);if(!rs.length)return;
  if(!rs.every((_,i)=>(el$("nr",i)?.value||"").trim())){alert("Preencha o Nº da requisição"+(rs.length>1?" de todos os equipamentos":"")+" antes de preparar o e-mail.");return}
  rs.forEach((r,i)=>{const ev=el$("envr",i);if(ev&&!ev.value)ev.value=today()});
- const v=(k,i)=>el$(k,i)?.value||"",envr=v("envr",0)||today(),eq=r=>[r.ma,r.mo,r.ti].filter(Boolean).join("/"),srt="Serviço já realizado: Sim — encerrar a O.S. conforme a estimativa informada";
+ const v=(k,i)=>el$(k,i)?.value||"",envr=v("envr",0)||today(),eq=r=>[r.ma,r.mo,r.ti].filter(Boolean).join("/"),srt="Serviço já realizado: Sim — encerrar a O.S. conforme a estimativa informada",fo=(r,i)=>(v("forn",i)||r.forn||r.fn||"").trim();
  let body,subject;
  if(rs.length==1){const r=rs[0],nr=v("nr",0),ab=v("ab",0);
-  body=["Prezados,","","Segue solicitação de serviço de terceiros:",""].concat(nr?["Nº da requisição: "+nr]:[],ab?["Data de abertura: "+fd(ab)]:[],["Frota: "+r.fr,"Equipamento: "+eq(r),"Serviço: "+r.ds],r.sr?[srt]:[],["Gestor/Solicitante: "+r.ge,"Estimativa: "+est(r),"","Atenciosamente,","PCMA Usina Ipê"]).join("\n");
+  body=["Prezados,","","Segue solicitação de serviço de terceiros:",""].concat(nr?["Nº da requisição: "+nr]:[],ab?["Data de abertura: "+fd(ab)]:[],["Frota: "+r.fr,"Equipamento: "+eq(r),"Serviço: "+r.ds],fo(r,0)?["Fornecedor indicado: "+fo(r,0)]:[],r.sr?[srt]:[],["Gestor/Solicitante: "+r.ge,"Estimativa: "+est(r),"","Atenciosamente,","PCMA Usina Ipê"]).join("\n");
   subject="Requisição de serviço de terceiros – PCMA - Frota "+r.fr}
  else{const ges=[...new Set(rs.map(r=>r.ge))].join(" / "),fr=rs.map(r=>r.fr);
-  body=["Prezados,","",`Seguem ${rs.length} solicitações de serviço de terceiros (protocolo ${gk(rs[0])}):`,"","Gestor/Solicitante: "+ges,""].concat(...rs.map((r,i)=>[`${i+1}) Frota ${r.fr} – ${eq(r)||"—"}`,"   Serviço: "+r.ds,...(r.sr?["   "+srt]:[]),"   Estimativa: "+est(r),...(v("nr",i)?["   Nº da requisição: "+v("nr",i)]:[]),""])).concat(["Atenciosamente,","PCMA Usina Ipê"]).join("\n");
+  body=["Prezados,","",`Seguem ${rs.length} solicitações de serviço de terceiros (protocolo ${gk(rs[0])}):`,"","Gestor/Solicitante: "+ges,""].concat(...rs.map((r,i)=>[`${i+1}) Frota ${r.fr} – ${eq(r)||"—"}`,"   Serviço: "+r.ds,...(fo(r,i)?["   Fornecedor indicado: "+fo(r,i)]:[]),...(r.sr?["   "+srt]:[]),"   Estimativa: "+est(r),...(v("nr",i)?["   Nº da requisição: "+v("nr",i)]:[]),""])).concat(["Atenciosamente,","PCMA Usina Ipê"]).join("\n");
   subject="Requisição de serviço de terceiros – PCMA - Frotas "+(fr.length>6?fr.length+" frotas":fr.join(", "))}
  const to="tiago.marin@pedraagroindustrial.com.br;rubens.polidoro@pedraagroindustrial.com.br;manut.ipe@pedraagroindustrial.com.br";
  window.open("https://outlook.cloud.microsoft/mail/deeplink/compose?to="+encodeURIComponent(to)+"&subject="+encodeURIComponent(subject)+"&body="+encodeURIComponent(body),"_blank");
